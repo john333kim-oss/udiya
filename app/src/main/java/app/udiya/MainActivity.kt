@@ -415,14 +415,17 @@ private fun SettingsScreen(tick: Int) {
         Section("Google 연동") {
             val role = remember(key) { p.role }
             Hint("이 폰은 누구의 폰인가요?")
+            // 한 폰은 한 역할만: 한쪽으로 Google 연동이 끝나면 다른 역할 버튼은 비활성화(연동 해제하면 다시 고를 수 있음)
+            val locked = remember(key) { p.connected }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(selected = role == Role.KID, onClick = {
+                FilterChip(selected = role == Role.KID, enabled = !(locked && role != Role.KID), onClick = {
                     if (role != Role.KID) { p.disconnect(); p.role = Role.KID; changed() }
-                }, label = { Text("아이 폰 (기록)") })
-                FilterChip(selected = role == Role.PARENT, onClick = {
+                }, label = { Text("아이 폰 (기록)", fontSize = 15.sp) }, modifier = Modifier.height(64.dp))
+                FilterChip(selected = role == Role.PARENT, enabled = !(locked && role != Role.PARENT), onClick = {
                     if (role != Role.PARENT) { p.disconnect(); PointStore.get(ctx).clear(); p.role = Role.PARENT; changed() }
-                }, label = { Text("부모 폰 (보기)") })
+                }, label = { Text("부모 폰 (보기)", fontSize = 15.sp) }, modifier = Modifier.height(64.dp))
             }
+            if (locked) Hint("다른 역할로 바꾸려면 아래 '연동 해제'를 먼저 누르세요.")
             if (role != Role.NONE) {
                 val connected = remember(key) { p.connected && !p.needsReconnect }
                 if (connected) {
@@ -513,7 +516,7 @@ private fun SettingsScreen(tick: Int) {
         // 4) 맨 아래: 빌드 버전
         Spacer(Modifier.height(8.dp))
         Text("빌드 버전 ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) · build ${BuildConfig.BUILD_NO}",
-            Modifier.fillMaxWidth(), textAlign = TextAlign.Center, fontSize = 12.sp,
+            Modifier.fillMaxWidth(), textAlign = TextAlign.End, fontSize = 12.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }

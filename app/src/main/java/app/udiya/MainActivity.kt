@@ -135,7 +135,8 @@ private fun rememberResumeTick(): Int {
 
 @Composable
 private fun App() {
-    var tab by rememberSaveable { mutableIntStateOf(if (Prefs(LocalContext.current).role == Role.NONE) 2 else 0) }
+    val ctx = LocalContext.current
+    var tab by rememberSaveable { mutableIntStateOf(if (Prefs(ctx).role == Role.NONE) 2 else 0) }
     val tick = rememberResumeTick()
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,

@@ -196,12 +196,13 @@ private fun HomeScreen(tick: Int) {
         if (wide) {
             Row(Modifier.fillMaxSize()) {
                 info(Modifier.weight(1f).fillMaxHeight().verticalScroll(rememberScrollState()))
-                PathMap(points, MaterialTheme.colorScheme.secondary, Modifier.weight(1.6f).fillMaxHeight())
+                PathMap(points, MaterialTheme.colorScheme.secondary, Modifier.weight(1.6f).fillMaxHeight().padding(12.dp))
             }
         } else {
             Column(Modifier.fillMaxSize()) {
                 info(Modifier.fillMaxWidth())
-                PathMap(points, MaterialTheme.colorScheme.secondary, Modifier.weight(1f).fillMaxWidth())
+                PathMap(points, MaterialTheme.colorScheme.secondary,
+                    Modifier.weight(1f).fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 16.dp))
             }
         }
     }
@@ -271,12 +272,14 @@ private fun HistoryScreen(tick: Int) {
         if (wide) {
             Row(Modifier.fillMaxSize()) {
                 side(Modifier.weight(1f).fillMaxHeight().verticalScroll(rememberScrollState()))
-                PathMap(points, MaterialTheme.colorScheme.secondary, Modifier.weight(1.3f).fillMaxHeight())
+                PathMap(points, MaterialTheme.colorScheme.secondary, Modifier.weight(1.3f).fillMaxHeight().padding(12.dp))
             }
         } else {
-            Column(Modifier.fillMaxSize()) {
+            // 좁은 화면: 캘린더 전체를 먼저 보이고, 지도 카드는 그 아래(스크롤)
+            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
                 side(Modifier.fillMaxWidth())
-                PathMap(points, MaterialTheme.colorScheme.secondary, Modifier.weight(1f).fillMaxWidth())
+                PathMap(points, MaterialTheme.colorScheme.secondary,
+                    Modifier.fillMaxWidth().height(380.dp).padding(start = 16.dp, end = 16.dp, bottom = 16.dp))
             }
         }
     }

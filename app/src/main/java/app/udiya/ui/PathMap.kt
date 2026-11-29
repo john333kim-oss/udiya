@@ -2,10 +2,19 @@ package app.udiya.ui
 
 import android.graphics.Paint
 import android.graphics.drawable.GradientDrawable
+import android.graphics.Outline
+import android.view.View
+import android.view.ViewOutlineProvider
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
@@ -48,6 +57,13 @@ fun PathMap(points: List<Fix>, lineColor: Color, modifier: Modifier = Modifier) 
             isTilesScaledToDpi = true
             controller.setZoom(12.0)
             controller.setCenter(GeoPoint(37.5665, 126.9780))   // 기록이 없을 때는 서울
+            // 지도 타일이 카드 밖(위쪽 글자)으로 그려지지 않게 둥근 카드 모양으로 자른다
+            outlineProvider = object : ViewOutlineProvider() {
+                override fun getOutline(view: View, outline: Outline) {
+                    outline.setRoundRect(0, 0, view.width, view.height, CARD_RADIUS_DP * density)
+                }
+            }
+            clipToOutline = true
         }
     }
     val drawnKey = remember { arrayOfNulls<String>(1) }
@@ -66,9 +82,11 @@ fun PathMap(points: List<Fix>, lineColor: Color, modifier: Modifier = Modifier) 
             mapView.onDetach()
         }
     }
+    val shape = RoundedCornerShape(CARD_RADIUS_DP.dp)
+    Box(modifier.clip(shape).border(1.dp, MaterialTheme.colorScheme.outlineVariant, shape)) {
     AndroidView(
         factory = { mapView },
-        modifier = modifier,
+        modifier = Modifier.matchParentSize(),
         update = { map ->
             val key = "${points.size}:${points.firstOrNull()?.ts}:${points.lastOrNull()?.ts}"
             if (key != drawnKey[0]) {
@@ -115,7 +133,10 @@ fun PathMap(points: List<Fix>, lineColor: Color, modifier: Modifier = Modifier) 
             }
         },
     )
+    }
 }
+
+private const val CARD_RADIUS_DP = 16f
 
 private fun dot(color: Int, sizeDp: Float, density: Float) = GradientDrawable().apply {
     shape = GradientDrawable.OVAL

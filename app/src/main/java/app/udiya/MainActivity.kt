@@ -42,6 +42,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -98,6 +99,17 @@ import java.util.Date
 import java.util.Locale
 
 private val Accent = Color(0xFF14A38B)
+private val KidPink = Color(0xFFE8508B)
+private val ParentBlue = Color(0xFF2F6FED)
+
+@Composable
+private fun roleColors(c: Color) = FilterChipDefaults.filterChipColors(
+    labelColor = c, selectedContainerColor = c, selectedLabelColor = Color.White,
+    disabledLabelColor = c.copy(alpha = 0.35f), disabledSelectedContainerColor = c.copy(alpha = 0.35f))
+
+@Composable
+private fun roleBorder(c: Color, enabled: Boolean, selected: Boolean) = FilterChipDefaults.filterChipBorder(
+    enabled = enabled, selected = selected, borderColor = c, disabledBorderColor = c.copy(alpha = 0.3f), borderWidth = 1.5.dp)
 private val LightColors = lightColorScheme(primary = Accent, secondary = Color(0xFF2F6FED), background = Color(0xFFF4F6F8),
     surface = Color.White)
 private val DarkColors = darkColorScheme(primary = Color(0xFF3CC7AE), secondary = Color(0xFF7AA7FF),
@@ -420,10 +432,12 @@ private fun SettingsScreen(tick: Int) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FilterChip(selected = role == Role.KID, enabled = !(locked && role != Role.KID), onClick = {
                     if (role != Role.KID) { p.disconnect(); p.role = Role.KID; changed() }
-                }, label = { Text("아이 폰 (기록)", fontSize = 15.sp) }, modifier = Modifier.height(64.dp))
+                }, label = { Text("아이 폰 (기록)", fontSize = 15.sp) }, modifier = Modifier.height(64.dp),
+                    colors = roleColors(KidPink), border = roleBorder(KidPink, !(locked && role != Role.KID), role == Role.KID))
                 FilterChip(selected = role == Role.PARENT, enabled = !(locked && role != Role.PARENT), onClick = {
                     if (role != Role.PARENT) { p.disconnect(); PointStore.get(ctx).clear(); p.role = Role.PARENT; changed() }
-                }, label = { Text("부모 폰 (보기)", fontSize = 15.sp) }, modifier = Modifier.height(64.dp))
+                }, label = { Text("부모 폰 (보기)", fontSize = 15.sp) }, modifier = Modifier.height(64.dp),
+                    colors = roleColors(ParentBlue), border = roleBorder(ParentBlue, !(locked && role != Role.PARENT), role == Role.PARENT))
             }
             if (locked) Hint("다른 역할로 바꾸려면 아래 '연동 해제'를 먼저 누르세요.")
             if (role != Role.NONE) {

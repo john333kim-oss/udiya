@@ -155,14 +155,15 @@ private fun App() {
     var tab by rememberSaveable { mutableIntStateOf(if (Prefs(ctx).role == Role.NONE) 2 else 0) }
     val tick = rememberResumeTick()
     var kid by rememberSaveable { mutableIntStateOf(Prefs(ctx).selectedKid) }
-    val pickKid: (Int) -> Unit = { kid = it; Prefs(ctx).selectedKid = it }
+    var fresh by remember { mutableIntStateOf(0) }   // 탭·아이 버튼을 누를 때마다 올려서 시트를 새로 읽는다
+    val pickKid: (Int) -> Unit = { kid = it; Prefs(ctx).selectedKid = it; fresh++ }
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         bottomBar = {
             NavigationBar {
                 listOf(Triple("홈", Icons.Filled.Home, 0), Triple("기록", Icons.Filled.DateRange, 1),
                     Triple("설정", Icons.Filled.Settings, 2)).forEach { (label, icon, i) ->
-                    NavigationBarItem(selected = tab == i, onClick = { tab = i },
+                    NavigationBarItem(selected = tab == i, onClick = { tab = i; fresh++ },
                         icon = { Icon(icon, contentDescription = label) }, label = { Text(label) })
                 }
             }
@@ -170,8 +171,8 @@ private fun App() {
     ) { pad ->
         Box(Modifier.padding(pad).fillMaxSize()) {
             when (tab) {
-                0 -> HomeScreen(tick, kid, pickKid)
-                1 -> HistoryScreen(tick, kid, pickKid)
+                0 -> HomeScreen(tick, fresh, kid, pickKid)
+                1 -> HistoryScreen(tick, fresh, kid, pickKid)
                 else -> SettingsScreen(tick)
             }
         }
@@ -181,18 +182,22 @@ private fun App() {
 // ---------------- 홈: 오늘 경로 ----------------
 
 @Composable
-private fun HomeScreen(tick: Int, kidSel: Int, onKid: (Int) -> Unit) {
+private fun HomeScreen(tick: Int, fresh: Int, kidSel: Int, onKid: (Int) -> Unit) {
     val ctx = LocalContext.current
     val parent = Prefs(ctx).role == Role.PARENT
     val kid = if (parent) kidSel else 0
     var points by remember { mutableStateOf<List<Fix>>(emptyList()) }
     var error by remember { mutableStateOf<String?>(null) }
     var reload by remember { mutableIntStateOf(0) }
-    LaunchedEffect(tick, reload, kid) {
+    var loading by remember { mutableStateOf(false) }
+    LaunchedEffect(tick, reload, kid, fresh) {
         var n = 0
         while (true) {
-            if (n % 5 == 0 && Prefs(ctx).role == Role.PARENT) {   // 부모 폰: 5분마다 시트에서 새 위치를 읽는다
+            if (n % 5 == 0 && Prefs(ctx).role == Role.PARENT) {   // 부모 폰: 들어올 때·버튼 누를 때, 이후 5분마다 시트에서 새로 읽는다
+                points = withContext(Dispatchers.IO) { PointStore.get(ctx).day(LocalDate.now(), kid) }
+                loading = true
                 error = SheetSync.pull(ctx).exceptionOrNull()?.let { "시트 읽기 실패: ${it.message}" }
+                loading = false
             }
             points = withContext(Dispatchers.IO) { PointStore.get(ctx).day(LocalDate.now(), kid) }
             n++
@@ -210,8 +215,9 @@ private fun HomeScreen(tick: Int, kidSel: Int, onKid: (Int) -> Unit) {
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
                 StatusLine(tick + points.size, kid)
                 Text(summary(points, "오늘 기록이 아직 없습니다."), fontSize = 15.sp)
+                if (loading) Hint("시트에서 새로 읽는 중…")
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error, fontSize = 13.sp) }
-                TextButton(onClick = { reload++ }) { Text("새로고침") }
+                TextButton(onClick = { reload++ }, enabled = !loading) { Text("새로고침") }
             }
         }
         if (wide) {
@@ -262,7 +268,7 @@ private fun summary(points: List<Fix>, empty: String): String {
 // ---------------- 기록: 캘린더 ----------------
 
 @Composable
-private fun HistoryScreen(tick: Int, kidSel: Int, onKid: (Int) -> Unit) {
+private fun HistoryScreen(tick: Int, fresh: Int, kidSel: Int, onKid: (Int) -> Unit) {
     val ctx = LocalContext.current
     val parent = Prefs(ctx).role == Role.PARENT
     val kid = if (parent) kidSel else 0
@@ -272,9 +278,12 @@ private fun HistoryScreen(tick: Int, kidSel: Int, onKid: (Int) -> Unit) {
     var points by remember { mutableStateOf<List<Fix>>(emptyList()) }
     var synced by remember { mutableIntStateOf(0) }
     var error by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(tick) {
+    var loading by remember { mutableStateOf(false) }
+    LaunchedEffect(tick, fresh, kid) {   // 기록 탭·아이 버튼을 누를 때마다 시트에서 새로 읽는다
         if (Prefs(ctx).role == Role.PARENT) {
+            loading = true
             error = SheetSync.pull(ctx).exceptionOrNull()?.let { "시트 읽기 실패: ${it.message}" }
+            loading = false
             synced++
         }
     }
@@ -290,6 +299,7 @@ private fun HistoryScreen(tick: Int, kidSel: Int, onKid: (Int) -> Unit) {
                 Spacer(Modifier.height(8.dp))
                 Text(selected.format(DateTimeFormatter.ofPattern("M월 d일 (E)", Locale.KOREA)), fontWeight = FontWeight.Bold)
                 Text(summary(points, "이 날은 기록이 없습니다."), fontSize = 14.sp)
+                if (loading) Hint("시트에서 새로 읽는 중…")
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error, fontSize = 13.sp) }
             }
         }
@@ -469,6 +479,44 @@ private fun SettingsScreen(tick: Int) {
             val mine = role == Role.KID && mySlot == slot
             val name = remember(key) { p.kidNameOf(slot) }
             RoleBox(KidPink) {
+              if (role == Role.PARENT) {
+                // 부모 폰: 아이 칸은 역할 버튼이 아니라 그 아이의 설정(이름·시트 연결)을 여닫는 버튼
+                var open by rememberSaveable { mutableStateOf(false) }
+                val id = remember(key) { p.sheetIdOf(slot) }
+                Box(Modifier.fillMaxWidth().height(64.dp).clip(RoundedCornerShape(8.dp)).background(KidPink)
+                    .clickable { open = !open }.padding(horizontal = 16.dp), contentAlignment = Alignment.CenterStart) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("${name.ifBlank { "아이 ${slot + 1}" }} (아이 ${slot + 1})", Modifier.weight(1f),
+                            color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                        Text(if (id.isEmpty()) "미등록" else "연결됨", color = Color.White, fontSize = 13.sp)
+                        Spacer(Modifier.width(8.dp))
+                        Text(if (open) "▾" else "▸", color = Color.White, fontSize = 16.sp)
+                    }
+                }
+                Hint(if (id.isEmpty()) "아직 시트를 연결하지 않았습니다. 눌러서 이름과 시트 링크를 넣으세요." else "연결됨: ${p.sheetTitleOf(slot)}")
+                if (open) {
+                    ParentLink(p, slot, key, busy,
+                        onLink = { n, text ->
+                            p.setKidNameOf(slot, n.trim())
+                            val sid = SheetRows.sheetIdFrom(text)
+                            when {
+                                text.isBlank() || sid == p.sheetIdOf(slot) -> { refresh++; note = "${p.kidLabel(slot)} 이름을 저장했습니다" }
+                                sid == null -> { refresh++; note = "이름은 저장했지만 시트 링크를 알아볼 수 없습니다" }
+                                !p.connected -> { refresh++; note = "이름은 저장했습니다. 시트를 연결하려면 먼저 아래 '부모 폰 (보기)'에서 Google 연동을 해 주세요." }
+                                else -> scope.launch {
+                                    busy = true
+                                    note = SheetSync.linkSheet(ctx, null, slot, sid).fold(
+                                        { t -> "${p.kidLabel(slot)}: '$t' 시트를 연결했습니다" },
+                                        { "시트를 열 수 없습니다: ${it.message}" })
+                                    SheetSync.pull(ctx)
+                                    busy = false; refresh++
+                                }
+                            }
+                        },
+                        onRemove = { SheetSync.unlinkSheet(ctx, slot); note = "${p.kidLabel(slot)} 시트 연결을 지웠습니다"; refresh++ })
+                    Hint("기록 시간은 ${p.kidLabel(slot)}의 폰(아이 폰 설정)에서 정합니다.")
+                }
+              } else {
                 FilterChip(selected = mine, enabled = !(locked && !mine), onClick = {
                     if (!mine) {
                         p.disconnect(); PointStore.get(ctx).clear()
@@ -537,35 +585,10 @@ private fun SettingsScreen(tick: Int) {
                             }
                         }
                     }
-                    role == Role.PARENT -> {
-                        val id = remember(key) { p.sheetIdOf(slot) }
-                        Hint(if (id.isEmpty()) "아직 시트를 연결하지 않았습니다" else "연결됨: ${p.sheetTitleOf(slot)}")
-                        Fold("기록 시간", "아이 폰에서 설정") {
-                            Hint("기록 시간은 ${p.kidLabel(slot)}의 폰(아이 폰 설정)에서 정합니다. 부모 폰에서는 기록된 경로를 보기만 합니다.")
-                        }
-                        Fold("시트 연결", if (id.isEmpty()) "미등록" else "연결됨") {
-                            if (!p.connected) Hint("먼저 아래 '부모 폰 (보기)' 칸에서 Google 연동을 해 주세요.")
-                            else ParentLink(p, slot, key, busy,
-                                onLink = { n, text ->
-                                    p.setKidNameOf(slot, n)
-                                    val sid = SheetRows.sheetIdFrom(text)
-                                    if (text.isBlank()) { refresh++; note = "${p.kidLabel(slot)} 이름을 저장했습니다" }
-                                    else if (sid == null) note = "시트 링크를 알아볼 수 없습니다"
-                                    else scope.launch {
-                                        busy = true
-                                        note = SheetSync.linkSheet(ctx, null, slot, sid).fold(
-                                            { t -> "${p.kidLabel(slot)}: '$t' 시트를 연결했습니다" },
-                                            { "시트를 열 수 없습니다: ${it.message}" })
-                                        SheetSync.pull(ctx)
-                                        busy = false; refresh++
-                                    }
-                                },
-                                onRemove = { SheetSync.unlinkSheet(ctx, slot); note = "${p.kidLabel(slot)} 시트 연결을 지웠습니다"; refresh++ })
-                        }
-                    }
                     else -> Hint(if (locked) "다른 역할로 연동 중입니다. 바꾸려면 그 칸의 '연동 해제'를 누르세요."
                         else "이 폰이 ${slot + 1}번째 아이의 폰이면 위 버튼을 누르세요.")
                 }
+              }
             }
         }
 

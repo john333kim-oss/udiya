@@ -15,8 +15,8 @@ android {
         applicationId = "app.udiya"   // RunKKRun(app.trecho.run)과 별개 앱
         minSdk = 29
         targetSdk = 35
-        versionCode = 4
-        versionName = "0.1.3"
+        versionCode = 5
+        versionName = "0.2.0"
         buildConfigField("String", "BUILD_NO", "\"$buildNo\"")
     }
 

@@ -67,5 +67,12 @@ object SheetRows {
         return t.takeIf { Regex("[a-zA-Z0-9_-]{20,}").matches(it) }
     }
 
+    /** 시트 제목: "어디야 위치기록" 또는 "어디야 위치기록 (이름)" */
+    fun titleFor(base: String, kidName: String): String = if (kidName.isBlank()) base else "$base (${kidName.trim()})"
+
+    /** 시트 제목 끝 괄호 안의 아이 이름(없으면 null) */
+    fun kidNameFromTitle(title: String): String? =
+        Regex("\\(([^()]+)\\)\\s*$").find(title)?.groupValues?.get(1)?.trim()?.takeIf { it.isNotEmpty() }
+
     private fun round6(v: Double) = Math.round(v * 1e6) / 1e6
 }

@@ -13,6 +13,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
@@ -150,6 +151,8 @@ private fun App() {
     val ctx = LocalContext.current
     var tab by rememberSaveable { mutableIntStateOf(if (Prefs(ctx).role == Role.NONE) 2 else 0) }
     val tick = rememberResumeTick()
+    var kid by rememberSaveable { mutableIntStateOf(Prefs(ctx).selectedKid) }
+    val pickKid: (Int) -> Unit = { kid = it; Prefs(ctx).selectedKid = it }
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         bottomBar = {
@@ -164,8 +167,8 @@ private fun App() {
     ) { pad ->
         Box(Modifier.padding(pad).fillMaxSize()) {
             when (tab) {
-                0 -> HomeScreen(tick)
-                1 -> HistoryScreen(tick)
+                0 -> HomeScreen(tick, kid, pickKid)
+                1 -> HistoryScreen(tick, kid, pickKid)
                 else -> SettingsScreen(tick)
             }
         }
@@ -175,18 +178,20 @@ private fun App() {
 // ---------------- 홈: 오늘 경로 ----------------
 
 @Composable
-private fun HomeScreen(tick: Int) {
+private fun HomeScreen(tick: Int, kidSel: Int, onKid: (Int) -> Unit) {
     val ctx = LocalContext.current
+    val parent = Prefs(ctx).role == Role.PARENT
+    val kid = if (parent) kidSel else 0
     var points by remember { mutableStateOf<List<Fix>>(emptyList()) }
     var error by remember { mutableStateOf<String?>(null) }
     var reload by remember { mutableIntStateOf(0) }
-    LaunchedEffect(tick, reload) {
+    LaunchedEffect(tick, reload, kid) {
         var n = 0
         while (true) {
             if (n % 5 == 0 && Prefs(ctx).role == Role.PARENT) {   // 부모 폰: 5분마다 시트에서 새 위치를 읽는다
                 error = SheetSync.pull(ctx).exceptionOrNull()?.let { "시트 읽기 실패: ${it.message}" }
             }
-            points = withContext(Dispatchers.IO) { PointStore.get(ctx).day(LocalDate.now()) }
+            points = withContext(Dispatchers.IO) { PointStore.get(ctx).day(LocalDate.now(), kid) }
             n++
             delay(60_000)
         }
@@ -196,10 +201,11 @@ private fun HomeScreen(tick: Int) {
         val wide = maxWidth >= 600.dp   // 폴드 펼친 화면·가로 화면
         val info: @Composable (Modifier) -> Unit = { m ->
             Column(m.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (parent) KidSelector(kid, tick, onKid)
                 Text("오늘 경로", fontSize = 24.sp, fontWeight = FontWeight.Bold)
                 Text(today.format(DateTimeFormatter.ofPattern("M월 d일 (E)", Locale.KOREA)),
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
-                StatusLine(tick + points.size)
+                StatusLine(tick + points.size, kid)
                 Text(summary(points, "오늘 기록이 아직 없습니다."), fontSize = 15.sp)
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error, fontSize = 13.sp) }
                 TextButton(onClick = { reload++ }) { Text("새로고침") }
@@ -221,14 +227,14 @@ private fun HomeScreen(tick: Int) {
 }
 
 @Composable
-private fun StatusLine(@Suppress("UNUSED_PARAMETER") key: Int) {
+private fun StatusLine(@Suppress("UNUSED_PARAMETER") key: Int, kid: Int) {
     val ctx = LocalContext.current
     val p = Prefs(ctx)
     val w = p.window
     val (text, color) = when {
         p.role == Role.NONE -> "설정 탭에서 이 폰의 역할을 정해 주세요" to MaterialTheme.colorScheme.error
-        p.role == Role.PARENT -> (if (p.sheetId.isEmpty()) "보기 전용 · 설정에서 아이 시트 링크를 넣어 주세요"
-            else "보기 전용 · ${p.sheetTitle.ifEmpty { "아이 시트" }}") to MaterialTheme.colorScheme.onSurfaceVariant
+        p.role == Role.PARENT -> (if (p.sheetIdOf(kid).isEmpty()) "보기 전용 · 설정에서 ${p.kidLabel(kid)}의 시트 링크를 넣어 주세요"
+            else "보기 전용 · ${p.kidLabel(kid)}") to MaterialTheme.colorScheme.onSurfaceVariant
         w == null -> "기록 시간이 설정되지 않아 기록하지 않습니다" to MaterialTheme.colorScheme.error
         !Perms.location(ctx) -> "위치 권한이 없어 기록하지 못합니다" to MaterialTheme.colorScheme.error
         w.contains(LocalTime.now()) -> "● 기록 중 · ${TimeWindow.fmt(w.endMin)}까지" to Color(0xFF2EB872)
@@ -253,8 +259,10 @@ private fun summary(points: List<Fix>, empty: String): String {
 // ---------------- 기록: 캘린더 ----------------
 
 @Composable
-private fun HistoryScreen(tick: Int) {
+private fun HistoryScreen(tick: Int, kidSel: Int, onKid: (Int) -> Unit) {
     val ctx = LocalContext.current
+    val parent = Prefs(ctx).role == Role.PARENT
+    val kid = if (parent) kidSel else 0
     var month by remember { mutableStateOf(YearMonth.now()) }
     var selected by remember { mutableStateOf(LocalDate.now()) }
     var days by remember { mutableStateOf<Set<LocalDate>>(emptySet()) }
@@ -267,13 +275,14 @@ private fun HistoryScreen(tick: Int) {
             synced++
         }
     }
-    LaunchedEffect(month, synced) { days = withContext(Dispatchers.IO) { PointStore.get(ctx).daysIn(month) } }
-    LaunchedEffect(selected, synced) { points = withContext(Dispatchers.IO) { PointStore.get(ctx).day(selected) } }
+    LaunchedEffect(month, synced, kid) { days = withContext(Dispatchers.IO) { PointStore.get(ctx).daysIn(month, kid) } }
+    LaunchedEffect(selected, synced, kid) { points = withContext(Dispatchers.IO) { PointStore.get(ctx).day(selected, kid) } }
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val wide = maxWidth >= 600.dp
         val side: @Composable (Modifier) -> Unit = { m ->
             Column(m.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                if (parent) { KidSelector(kid, tick, onKid); Spacer(Modifier.height(8.dp)) }
                 MonthCalendar(month, selected, days, onMonth = { month = it }, onPick = { selected = it })
                 Spacer(Modifier.height(8.dp))
                 Text(selected.format(DateTimeFormatter.ofPattern("M월 d일 (E)", Locale.KOREA)), fontWeight = FontWeight.Bold)
@@ -292,6 +301,30 @@ private fun HistoryScreen(tick: Int) {
                 side(Modifier.fillMaxWidth())
                 PathMap(points, MaterialTheme.colorScheme.secondary,
                     Modifier.fillMaxWidth().height(380.dp).padding(start = 16.dp, end = 16.dp, bottom = 16.dp))
+            }
+        }
+    }
+}
+
+/** 부모 폰: 아이 이름 버튼 2개(좌우). 누르면 그 아이의 경로를 보여 준다 */
+@Composable
+private fun KidSelector(kid: Int, tick: Int, onKid: (Int) -> Unit) {
+    val ctx = LocalContext.current
+    val p = remember { Prefs(ctx) }
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        for (i in 0 until MAX_KIDS) {
+            val label = remember(tick) { p.kidLabel(i) }
+            val linked = remember(tick) { p.sheetIdOf(i).isNotEmpty() }
+            val sel = i == kid
+            Box(
+                Modifier.weight(1f).height(48.dp).clip(RoundedCornerShape(12.dp))
+                    .background(if (sel) KidPink else MaterialTheme.colorScheme.surface)
+                    .border(1.5.dp, if (sel) KidPink else KidPink.copy(alpha = if (linked) 0.6f else 0.25f), RoundedCornerShape(12.dp))
+                    .clickable { onKid(i) },
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(if (linked) label else "$label (미등록)", fontWeight = FontWeight.Bold, fontSize = 15.sp,
+                    color = when { sel -> Color.White; linked -> KidPink; else -> KidPink.copy(alpha = 0.45f) })
             }
         }
     }
@@ -392,7 +425,7 @@ private fun SettingsScreen(tick: Int) {
             p.connected = true
             p.needsReconnect = false
             note = "연동 완료. 아래에 공유받은 시트 링크를 붙여 넣어 주세요."
-            if (p.sheetId.isNotEmpty()) SheetSync.linkSheet(ctx, token, p.sheetId)
+            for (i in 0 until MAX_KIDS) if (p.sheetIdOf(i).isNotEmpty()) SheetSync.linkSheet(ctx, token, i, p.sheetIdOf(i))
         }
         changed()
     }
@@ -432,7 +465,7 @@ private fun SettingsScreen(tick: Int) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FilterChip(selected = role == Role.KID, enabled = !(locked && role != Role.KID), onClick = {
                     if (role != Role.KID) { p.disconnect(); p.role = Role.KID; changed() }
-                }, label = { Text("아이 폰 (기록)", fontSize = 15.sp) }, modifier = Modifier.height(64.dp),
+                }, label = { Text(remember(key) { p.kidName.takeIf { it.isNotBlank() }?.let { "$it 폰 (기록)" } ?: "아이 폰 (기록)" }, fontSize = 15.sp) }, modifier = Modifier.height(64.dp),
                     colors = roleColors(KidPink), border = roleBorder(KidPink, !(locked && role != Role.KID), role == Role.KID))
                 FilterChip(selected = role == Role.PARENT, enabled = !(locked && role != Role.PARENT), onClick = {
                     if (role != Role.PARENT) { p.disconnect(); PointStore.get(ctx).clear(); p.role = Role.PARENT; changed() }
@@ -440,6 +473,14 @@ private fun SettingsScreen(tick: Int) {
                     colors = roleColors(ParentBlue), border = roleBorder(ParentBlue, !(locked && role != Role.PARENT), role == Role.PARENT))
             }
             if (locked) Hint("다른 역할로 바꾸려면 아래 '연동 해제'를 먼저 누르세요.")
+            if (role == Role.KID) KidName(p, key, busy) { name ->
+                scope.launch {
+                    busy = true
+                    note = SheetSync.renameKid(ctx, name).fold({ "이름을 '${name.ifBlank { "아이" }}'(으)로 바꿨습니다" },
+                        { "이름은 바꿨지만 시트 제목 변경 실패: ${it.message}" })
+                    busy = false; refresh++
+                }
+            }
             if (role != Role.NONE) {
                 val connected = remember(key) { p.connected && !p.needsReconnect }
                 if (connected) {
@@ -459,17 +500,22 @@ private fun SettingsScreen(tick: Int) {
                         busy = false; refresh++
                     }
                 }
-                if (p.connected && role == Role.PARENT) ParentLink(p, key, busy) { text ->
-                    val id = SheetRows.sheetIdFrom(text)
-                    if (id == null) note = "시트 링크를 알아볼 수 없습니다"
-                    else scope.launch {
-                        busy = true
-                        note = SheetSync.linkSheet(ctx, null, id).fold({ t -> "'$t' 시트를 연결했습니다" }, { "시트를 열 수 없습니다: ${it.message}" })
-                        SheetSync.pull(ctx)
-                        busy = false; refresh++
-                    }
-                }
-                if (p.connected && p.sheetId.isNotEmpty()) {
+                if (p.connected && role == Role.PARENT) for (slot in 0 until MAX_KIDS) ParentLink(p, slot, key, busy,
+                    onLink = { name, text ->
+                        p.setKidNameOf(slot, name)
+                        val id = SheetRows.sheetIdFrom(text)
+                        if (text.isBlank()) { refresh++; note = "${p.kidLabel(slot)} 이름을 저장했습니다" }
+                        else if (id == null) note = "시트 링크를 알아볼 수 없습니다"
+                        else scope.launch {
+                            busy = true
+                            note = SheetSync.linkSheet(ctx, null, slot, id).fold({ t -> "${p.kidLabel(slot)}: '$t' 시트를 연결했습니다" },
+                                { "시트를 열 수 없습니다: ${it.message}" })
+                            SheetSync.pull(ctx)
+                            busy = false; refresh++
+                        }
+                    },
+                    onRemove = { SheetSync.unlinkSheet(ctx, slot); note = "${p.kidLabel(slot)} 시트 연결을 지웠습니다"; refresh++ })
+                if (p.connected && role == Role.KID && p.sheetId.isNotEmpty()) {
                     TextButton(onClick = { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(SheetSync.sheetUrl(p.sheetId)))) }) {
                         Text("시트 열기")
                     }
@@ -549,16 +595,40 @@ private fun KidShare(p: Prefs, key: Int, busy: Boolean, onShare: (String) -> Uni
     if (shared.isNotEmpty()) Hint("공유됨: $shared (읽기 전용)")
 }
 
+/** 부모 폰: 아이 한 명 칸(이름 + 공유받은 시트 링크) */
 @Composable
-private fun ParentLink(p: Prefs, key: Int, busy: Boolean, onLink: (String) -> Unit) {
-    var text by remember(key) { mutableStateOf(p.sheetId.takeIf { it.isNotEmpty() }?.let { SheetSync.sheetUrl(it) } ?: "") }
+private fun ParentLink(p: Prefs, slot: Int, key: Int, busy: Boolean, onLink: (String, String) -> Unit, onRemove: () -> Unit) {
+    val ctx = LocalContext.current
+    var name by remember(key) { mutableStateOf(p.kidNameOf(slot)) }
+    val id = remember(key) { p.sheetIdOf(slot) }
+    var text by remember(key) { mutableStateOf(id.takeIf { it.isNotEmpty() }?.let { SheetSync.sheetUrl(it) } ?: "") }
     HorizontalDivider()
-    Text("아이 시트 연결", fontWeight = FontWeight.Medium)
-    if (p.sheetTitle.isNotEmpty()) Hint("연결됨: ${p.sheetTitle}")
+    Text("아이 ${slot + 1}" + (p.kidNameOf(slot).takeIf { it.isNotBlank() }?.let { " · $it" } ?: ""),
+        fontWeight = FontWeight.Bold, color = KidPink)
+    if (id.isNotEmpty()) Hint("연결됨: ${p.sheetTitleOf(slot)}")
+    OutlinedTextField(value = name, onValueChange = { name = it }, singleLine = true, label = { Text("아이 이름 (홈 버튼에 표시)") },
+        modifier = Modifier.fillMaxWidth())
     OutlinedTextField(value = text, onValueChange = { text = it }, singleLine = true, label = { Text("공유받은 시트 링크") },
         modifier = Modifier.fillMaxWidth())
-    Button(onClick = { onLink(text) }, enabled = !busy && text.isNotBlank()) { Text("연결") }
-    Hint("아이 폰에서 공유하면 Gmail로 '어디야 위치기록' 공유 메일이 옵니다. 메일의 시트를 열고 공유 > 링크 복사 후 여기에 붙여 넣으세요.")
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Button(onClick = { onLink(name, text) }, enabled = !busy) { Text("저장") }
+        if (id.isNotEmpty()) {
+            TextButton(onClick = { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(SheetSync.sheetUrl(id)))) }) { Text("시트 열기") }
+            TextButton(onClick = onRemove) { Text("연결 지우기") }
+        }
+    }
+    if (slot == 0) Hint("아이 폰에서 공유하면 Gmail로 '어디야 위치기록' 공유 메일이 옵니다. 메일의 시트를 열고 공유 > 링크 복사 후 여기에 붙여 넣으세요. 이름을 비워 두면 시트 제목의 이름을 씁니다.")
+}
+
+/** 아이 폰: 역할 버튼과 시트 제목에 쓸 아이 이름 */
+@Composable
+private fun KidName(p: Prefs, key: Int, busy: Boolean, onSave: (String) -> Unit) {
+    var name by remember(key) { mutableStateOf(p.kidName) }
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        OutlinedTextField(value = name, onValueChange = { name = it }, singleLine = true, label = { Text("아이 이름 (버튼에 표시)") },
+            modifier = Modifier.weight(1f))
+        Button(onClick = { onSave(name.trim()) }, enabled = !busy && name.trim() != p.kidName) { Text("저장") }
+    }
 }
 
 @Composable

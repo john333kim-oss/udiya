@@ -99,6 +99,22 @@ object SheetSync {
         }
     }
 
+    /** 아이 폰: 아이 이름을 바꾸면 시트 제목도 "어디야 위치기록 (이름)"으로 바꾼다(부모 폰이 이름을 알 수 있게) */
+    suspend fun renameKid(ctx: Context, name: String): Result<Unit> = lock.withLock {
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val p = Prefs(ctx)
+                p.kidName = name
+                if (!p.connected || p.sheetId.isEmpty()) return@runCatching
+                val token = silentToken(ctx) ?: error("Google 연동을 다시 해 주세요")
+                val title = SheetRows.titleFor(TITLE, name)
+                http(token, "PATCH", "https://www.googleapis.com/drive/v3/files/${p.sheetId}?fields=id",
+                    JSONObject().put("name", title).toString().toByteArray(), JSON)
+                p.sheetTitle = title
+            }
+        }
+    }
+
     private fun share(token: String, id: String, email: String, p: Prefs) {
         val body = JSONObject().put("type", "user").put("role", "reader").put("emailAddress", email).toString()
         http(token, "POST", "https://www.googleapis.com/drive/v3/files/$id/permissions?sendNotificationEmail=true&fields=id",
@@ -109,20 +125,21 @@ object SheetSync {
     private fun ensureSheet(ctx: Context, token: String): String {
         val p = Prefs(ctx)
         if (p.sheetId.isNotEmpty()) return p.sheetId
-        val q = enc("name='$TITLE' and mimeType='application/vnd.google-apps.spreadsheet' and trashed=false")
+        val q = enc("name contains '$TITLE' and mimeType='application/vnd.google-apps.spreadsheet' and trashed=false")
         val found = JSONObject(http(token, "GET", "https://www.googleapis.com/drive/v3/files?q=$q&fields=files(id)&orderBy=createdTime&spaces=drive"))
             .getJSONArray("files")
-        val id = if (found.length() > 0) found.getJSONObject(0).getString("id") else createSheet(token)
+        val title = SheetRows.titleFor(TITLE, p.kidName)
+        val id = if (found.length() > 0) found.getJSONObject(0).getString("id") else createSheet(token, title)
         p.sheetId = id
-        p.sheetTitle = TITLE
+        p.sheetTitle = title
         return id
     }
 
-    private fun createSheet(token: String): String {
+    private fun createSheet(token: String, title: String): String {
         val tab = JSONObject().put("properties", JSONObject().put("title", TAB)
             .put("gridProperties", JSONObject().put("frozenRowCount", 1)))
         val body = JSONObject()
-            .put("properties", JSONObject().put("title", TITLE).put("timeZone", ZoneId.systemDefault().id))
+            .put("properties", JSONObject().put("title", title).put("timeZone", ZoneId.systemDefault().id))
             .put("sheets", JSONArray().put(tab))
         val id = JSONObject(http(token, "POST", "https://sheets.googleapis.com/v4/spreadsheets?fields=spreadsheetId",
             body.toString().toByteArray(), JSON)).getString("spreadsheetId")
@@ -170,39 +187,59 @@ object SheetSync {
 
     // ---------- 부모 폰 ----------
 
-    /** 부모 폰: 붙여 넣은 시트를 확인하고 제목을 읽는다 */
-    suspend fun linkSheet(ctx: Context, token: String?, sheetId: String): Result<String> = lock.withLock {
+    /** 부모 폰: slot(0·1)번 아이 칸에 붙여 넣은 시트를 확인하고 제목을 읽는다. 이름이 비어 있으면 제목에서 가져온다 */
+    suspend fun linkSheet(ctx: Context, token: String?, slot: Int, sheetId: String): Result<String> = lock.withLock {
         withContext(Dispatchers.IO) {
             runCatching {
                 val t = token ?: silentToken(ctx) ?: error("Google 연동을 다시 해 주세요")
                 val title = JSONObject(http(t, "GET", "https://sheets.googleapis.com/v4/spreadsheets/$sheetId?fields=properties.title"))
                     .getJSONObject("properties").optString("title")
                 val p = Prefs(ctx)
-                if (p.sheetId != sheetId) PointStore.get(ctx).clear()
-                p.sheetId = sheetId
-                p.sheetTitle = title
+                if (p.sheetIdOf(slot) != sheetId) PointStore.get(ctx).clearKid(slot)
+                p.setSheetIdOf(slot, sheetId)
+                p.setSheetTitleOf(slot, title)
+                if (p.kidNameOf(slot).isBlank()) SheetRows.kidNameFromTitle(title)?.let { p.setKidNameOf(slot, it) }
                 title
             }
         }
     }
 
-    /** 부모 폰: 시트 전체를 읽어 폰에 저장(이미 있는 점은 건너뜀). 새로 들어온 개수 */
+    /** 부모 폰: 아이 칸 비우기 */
+    fun unlinkSheet(ctx: Context, slot: Int) {
+        val p = Prefs(ctx)
+        p.setSheetIdOf(slot, "")
+        p.setSheetTitleOf(slot, "")
+        PointStore.get(ctx).clearKid(slot)
+    }
+
+    /** 부모 폰: 등록한 아이들의 시트를 모두 읽어 폰에 저장(이미 있는 점은 건너뜀). 새로 들어온 개수 */
     suspend fun pull(ctx: Context): Result<Int> = lock.withLock {
         withContext(Dispatchers.IO) {
             runCatching {
                 val p = Prefs(ctx)
-                if (!p.connected || p.role != Role.PARENT || p.sheetId.isEmpty()) return@runCatching 0
+                val slots = (0 until MAX_KIDS).filter { p.sheetIdOf(it).isNotEmpty() }
+                if (!p.connected || p.role != Role.PARENT || slots.isEmpty()) return@runCatching 0
                 val token = silentToken(ctx) ?: error(if (p.needsReconnect) "Google 연동을 다시 해 주세요" else "토큰 없음")
-                val res = JSONObject(http(token, "GET", "https://sheets.googleapis.com/v4/spreadsheets/${p.sheetId}/values/" +
-                    "${enc("$TAB!A2:E")}?valueRenderOption=UNFORMATTED_VALUE"))
-                val arr = res.optJSONArray("values") ?: return@runCatching 0
                 val zone = ZoneId.systemDefault()
-                val fixes = ArrayList<Fix>(arr.length())
-                for (i in 0 until arr.length()) {
-                    val r = arr.optJSONArray(i) ?: continue
-                    SheetRows.parse((0 until r.length()).map { r.opt(it) }, zone)?.let(fixes::add)
+                var added = 0
+                var firstError: Throwable? = null
+                for (slot in slots) {
+                    try {
+                        val res = JSONObject(http(token, "GET", "https://sheets.googleapis.com/v4/spreadsheets/${p.sheetIdOf(slot)}/values/" +
+                            "${enc("$TAB!A2:E")}?valueRenderOption=UNFORMATTED_VALUE"))
+                        val arr = res.optJSONArray("values") ?: continue
+                        val fixes = ArrayList<Fix>(arr.length())
+                        for (i in 0 until arr.length()) {
+                            val r = arr.optJSONArray(i) ?: continue
+                            SheetRows.parse((0 until r.length()).map { r.opt(it) }, zone)?.let(fixes::add)
+                        }
+                        added += PointStore.get(ctx).insertAll(fixes, uploaded = true, kid = slot)
+                    } catch (e: Exception) {
+                        if (firstError == null) firstError = IOException("${p.kidLabel(slot)}: ${e.message}", e)
+                    }
                 }
-                PointStore.get(ctx).insertAll(fixes, uploaded = true)
+                firstError?.let { throw it }
+                added
             }
         }
     }
@@ -213,7 +250,9 @@ object SheetSync {
 
     private fun http(token: String, method: String, url: String, body: ByteArray? = null, type: String? = null): String {
         val c = (URL(url).openConnection() as HttpURLConnection).apply {
-            requestMethod = method
+            // HttpURLConnection은 PATCH를 못 보내서 Google API의 메서드 덮어쓰기 헤더를 쓴다
+            requestMethod = if (method == "PATCH") "POST" else method
+            if (method == "PATCH") setRequestProperty("X-HTTP-Method-Override", "PATCH")
             connectTimeout = 15_000
             readTimeout = 30_000
             setRequestProperty("Authorization", "Bearer $token")

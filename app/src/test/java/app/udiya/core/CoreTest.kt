@@ -62,4 +62,11 @@ class CoreTest {
         assertEquals(id, SheetRows.sheetIdFrom("  $id "))
         assertNull(SheetRows.sheetIdFrom("hello"))
     }
+
+    @Test fun kidNameInTitle() {
+        assertEquals("어디야 위치기록 (지우)", SheetRows.titleFor("어디야 위치기록", " 지우 "))
+        assertEquals("어디야 위치기록", SheetRows.titleFor("어디야 위치기록", ""))
+        assertEquals("지우", SheetRows.kidNameFromTitle("어디야 위치기록 (지우)"))
+        assertNull(SheetRows.kidNameFromTitle("어디야 위치기록"))
+    }
 }

@@ -48,10 +48,14 @@ class Prefs(ctx: Context) {
     var sheetTitle: String
         get() = sheetTitleOf(0)
         set(v) = setSheetTitleOf(0, v)
+    /** 아이 폰: 이 폰이 몇 번째 아이(0 또는 1)의 폰인지. 설정 화면의 위·아래 칸 구분용 */
+    var kidSlot: Int
+        get() = sp.getInt("kidSlot", 0).coerceIn(0, MAX_KIDS - 1)
+        set(v) = sp.edit().putInt("kidSlot", v).apply()
     /** 아이 폰: 이 폰 아이의 이름(역할 버튼과 시트 제목에 표시) */
     var kidName: String
-        get() = kidNameOf(0)
-        set(v) = setKidNameOf(0, v)
+        get() = kidNameOf(kidSlot)
+        set(v) = setKidNameOf(kidSlot, v)
     /** 부모 폰: 홈·기록에서 지금 보고 있는 아이(0 또는 1) */
     var selectedKid: Int
         get() = sp.getInt("selectedKid", 0).coerceIn(0, MAX_KIDS - 1)

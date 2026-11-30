@@ -7,6 +7,7 @@ import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.ManagedActivityResultLauncher
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -20,6 +21,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -60,6 +62,7 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -456,122 +459,140 @@ private fun SettingsScreen(tick: Int) {
     ) {
         Text("설정", fontSize = 24.sp, fontWeight = FontWeight.Bold)
 
-        // 1) 맨 위: Google 연동
-        Section("Google 연동") {
-            val role = remember(key) { p.role }
-            Hint("이 폰은 누구의 폰인가요?")
-            // 한 폰은 한 역할만: 한쪽으로 Google 연동이 끝나면 다른 역할 버튼은 비활성화(연동 해제하면 다시 고를 수 있음)
-            val locked = remember(key) { p.connected }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(selected = role == Role.KID, enabled = !(locked && role != Role.KID), onClick = {
-                    if (role != Role.KID) { p.disconnect(); p.role = Role.KID; changed() }
-                }, label = { Text(remember(key) { p.kidName.takeIf { it.isNotBlank() }?.let { "$it 폰 (기록)" } ?: "아이 폰 (기록)" }, fontSize = 15.sp) }, modifier = Modifier.height(64.dp),
-                    colors = roleColors(KidPink), border = roleBorder(KidPink, !(locked && role != Role.KID), role == Role.KID))
-                FilterChip(selected = role == Role.PARENT, enabled = !(locked && role != Role.PARENT), onClick = {
-                    if (role != Role.PARENT) { p.disconnect(); PointStore.get(ctx).clear(); p.role = Role.PARENT; changed() }
-                }, label = { Text("부모 폰 (보기)", fontSize = 15.sp) }, modifier = Modifier.height(64.dp),
-                    colors = roleColors(ParentBlue), border = roleBorder(ParentBlue, !(locked && role != Role.PARENT), role == Role.PARENT))
-            }
-            if (locked) Hint("다른 역할로 바꾸려면 아래 '연동 해제'를 먼저 누르세요.")
-            if (role == Role.KID) KidName(p, key, busy) { name ->
-                scope.launch {
-                    busy = true
-                    note = SheetSync.renameKid(ctx, name).fold({ "이름을 '${name.ifBlank { "아이" }}'(으)로 바꿨습니다" },
-                        { "이름은 바꿨지만 시트 제목 변경 실패: ${it.message}" })
-                    busy = false; refresh++
+        val role = remember(key) { p.role }
+        // 한 폰은 한 역할만: Google 연동이 끝나면 다른 칸의 역할 버튼은 비활성화(연동 해제하면 다시 고를 수 있음)
+        val locked = remember(key) { p.connected }
+        val mySlot = remember(key) { p.kidSlot }
+
+        // 1) 아이 폰 1 (위), 2) 아이 폰 2 (아래): 아이별로 테두리 박스를 나누고, 세부 설정은 접어 둔다
+        for (slot in 0 until MAX_KIDS) androidx.compose.runtime.key(slot) {
+            val mine = role == Role.KID && mySlot == slot
+            val name = remember(key) { p.kidNameOf(slot) }
+            RoleBox(KidPink) {
+                FilterChip(selected = mine, enabled = !(locked && !mine), onClick = {
+                    if (!mine) {
+                        p.disconnect(); PointStore.get(ctx).clear()
+                        p.role = Role.KID; p.kidSlot = slot; changed()
+                    }
+                }, label = {
+                    Text((name.ifBlank { "아이" }) + " 폰 (기록) ${slot + 1}", fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                }, modifier = Modifier.fillMaxWidth().height(64.dp),
+                    colors = roleColors(KidPink), border = roleBorder(KidPink, !(locked && !mine), mine))
+
+                when {
+                    mine -> {
+                        val w = remember(key) { p.window }
+                        val connected = remember(key) { p.connected && !p.needsReconnect }
+                        Hint((if (connected) "Google 연동됨" else if (p.needsReconnect) "Google 다시 연동 필요" else "Google 미연동") +
+                            " · " + (w?.let { "${TimeWindow.fmt(it.startMin)}~${TimeWindow.fmt(it.endMin)} 기록" } ?: "기록 시간 미설정"))
+                        Fold("기록 시간", w?.let { "${TimeWindow.fmt(it.startMin)}~${TimeWindow.fmt(it.endMin)}" } ?: "미설정") {
+                            TimeRow("시작 시간", remember(key) { p.startMin }) { p.startMin = it; changed() }
+                            HorizontalDivider()
+                            TimeRow("종료 시간", remember(key) { p.endMin }) { p.endMin = it; changed() }
+                            Hint(when {
+                                p.startMin < 0 || p.endMin < 0 -> "시작·종료 시간을 모두 정해야 기록을 시작합니다. 정하지 않으면 기록하지 않습니다."
+                                w == null -> "시작과 종료 시간이 같습니다. 다르게 정해 주세요."
+                                else -> "매일 ${TimeWindow.fmt(w.startMin)}~${TimeWindow.fmt(w.endMin)}에 5분마다 위치를 기록합니다."
+                            })
+                            if (p.startMin >= 0 || p.endMin >= 0) TextButton(onClick = { p.startMin = -1; p.endMin = -1; changed() }) {
+                                Text("시간 지우기 (기록 안 함)")
+                            }
+                        }
+                        Fold("아이 폰 설정", if (connected) "연동됨" else "연동 필요") {
+                            KidName(p, key, busy) { n ->
+                                scope.launch {
+                                    busy = true
+                                    note = SheetSync.renameKid(ctx, n).fold({ "이름을 '${n.ifBlank { "아이" }}'(으)로 바꿨습니다" },
+                                        { "이름은 바꿨지만 시트 제목 변경 실패: ${it.message}" })
+                                    busy = false; refresh++
+                                }
+                            }
+                            if (connected) {
+                                Text("연동됨" + (p.email.takeIf { it.isNotEmpty() }?.let { " · $it" } ?: ""), color = Color(0xFF2EB872))
+                            } else {
+                                Button(onClick = { connect() }, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
+                                    Text(if (p.needsReconnect) "Google 다시 연동" else "Google 연동")
+                                }
+                                Hint("아이의 Google 계정을 고르세요. 앱이 아이 드라이브에 시트를 하나 만들고, 그 시트에만 접근합니다.")
+                            }
+                            if (p.connected) KidShare(p, key, busy) { email ->
+                                scope.launch {
+                                    busy = true
+                                    note = SheetSync.shareWithParent(ctx, email).fold(
+                                        { "$email 에 공유했습니다. 부모 메일함의 공유 메일에서 시트 링크를 복사하세요." },
+                                        { "공유 실패: ${it.message} (시트 앱에서 직접 공유해도 됩니다)" })
+                                    busy = false; refresh++
+                                }
+                            }
+                            if (p.connected && p.sheetId.isNotEmpty()) {
+                                TextButton(onClick = { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(SheetSync.sheetUrl(p.sheetId)))) }) {
+                                    Text("시트 열기")
+                                }
+                            }
+                            HorizontalDivider()
+                            KidPhonePrep(key, locPerm, bgPerm, notiPerm)
+                            if (p.connected) {
+                                HorizontalDivider()
+                                TextButton(onClick = { p.disconnect(); changed() }) { Text("연동 해제 (역할 바꾸기)") }
+                            }
+                        }
+                    }
+                    role == Role.PARENT -> {
+                        val id = remember(key) { p.sheetIdOf(slot) }
+                        Hint(if (id.isEmpty()) "아직 시트를 연결하지 않았습니다" else "연결됨: ${p.sheetTitleOf(slot)}")
+                        Fold("기록 시간", "아이 폰에서 설정") {
+                            Hint("기록 시간은 ${p.kidLabel(slot)}의 폰(아이 폰 설정)에서 정합니다. 부모 폰에서는 기록된 경로를 보기만 합니다.")
+                        }
+                        Fold("시트 연결", if (id.isEmpty()) "미등록" else "연결됨") {
+                            if (!p.connected) Hint("먼저 아래 '부모 폰 (보기)' 칸에서 Google 연동을 해 주세요.")
+                            else ParentLink(p, slot, key, busy,
+                                onLink = { n, text ->
+                                    p.setKidNameOf(slot, n)
+                                    val sid = SheetRows.sheetIdFrom(text)
+                                    if (text.isBlank()) { refresh++; note = "${p.kidLabel(slot)} 이름을 저장했습니다" }
+                                    else if (sid == null) note = "시트 링크를 알아볼 수 없습니다"
+                                    else scope.launch {
+                                        busy = true
+                                        note = SheetSync.linkSheet(ctx, null, slot, sid).fold(
+                                            { t -> "${p.kidLabel(slot)}: '$t' 시트를 연결했습니다" },
+                                            { "시트를 열 수 없습니다: ${it.message}" })
+                                        SheetSync.pull(ctx)
+                                        busy = false; refresh++
+                                    }
+                                },
+                                onRemove = { SheetSync.unlinkSheet(ctx, slot); note = "${p.kidLabel(slot)} 시트 연결을 지웠습니다"; refresh++ })
+                        }
+                    }
+                    else -> Hint(if (locked) "다른 역할로 연동 중입니다. 바꾸려면 그 칸의 '연동 해제'를 누르세요."
+                        else "이 폰이 ${slot + 1}번째 아이의 폰이면 위 버튼을 누르세요.")
                 }
             }
-            if (role != Role.NONE) {
+        }
+
+        // 3) 부모 폰
+        RoleBox(ParentBlue) {
+            val isParent = role == Role.PARENT
+            FilterChip(selected = isParent, enabled = !(locked && !isParent), onClick = {
+                if (!isParent) { p.disconnect(); PointStore.get(ctx).clear(); p.role = Role.PARENT; changed() }
+            }, label = { Text("부모 폰 (보기)", fontSize = 16.sp, fontWeight = FontWeight.Bold) },
+                modifier = Modifier.fillMaxWidth().height(64.dp),
+                colors = roleColors(ParentBlue), border = roleBorder(ParentBlue, !(locked && !isParent), isParent))
+            if (isParent) {
                 val connected = remember(key) { p.connected && !p.needsReconnect }
                 if (connected) {
-                    Text("연동됨" + (p.email.takeIf { it.isNotEmpty() }?.let { " · $it" } ?: ""), color = Color(0xFF2EB872))
+                    Text("Google 연동됨" + (p.email.takeIf { it.isNotEmpty() }?.let { " · $it" } ?: ""), color = Color(0xFF2EB872))
+                    Hint("위의 아이 칸마다 '시트 연결'을 열어 공유받은 시트 링크를 넣으세요.")
                 } else {
                     Button(onClick = { connect() }, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
                         Text(if (p.needsReconnect) "Google 다시 연동" else "Google 연동")
                     }
-                    Hint(if (role == Role.KID) "아이의 Google 계정을 고르세요. 앱이 아이 드라이브에 시트를 하나 만들고, 그 시트에만 접근합니다."
-                        else "부모(John)의 Google 계정을 고르세요. 공유받은 시트를 읽기만 합니다.")
+                    Hint("부모의 Google 계정을 고르세요. 아이들이 공유한 시트를 읽기만 합니다.")
                 }
-                if (p.connected && role == Role.KID) KidShare(p, key, busy) { email ->
-                    scope.launch {
-                        busy = true
-                        note = SheetSync.shareWithParent(ctx, email).fold({ "$email 에 공유했습니다. 부모 메일함의 공유 메일에서 시트 링크를 복사하세요." },
-                            { "공유 실패: ${it.message} (시트 앱에서 직접 공유해도 됩니다)" })
-                        busy = false; refresh++
-                    }
-                }
-                if (p.connected && role == Role.PARENT) for (slot in 0 until MAX_KIDS) ParentLink(p, slot, key, busy,
-                    onLink = { name, text ->
-                        p.setKidNameOf(slot, name)
-                        val id = SheetRows.sheetIdFrom(text)
-                        if (text.isBlank()) { refresh++; note = "${p.kidLabel(slot)} 이름을 저장했습니다" }
-                        else if (id == null) note = "시트 링크를 알아볼 수 없습니다"
-                        else scope.launch {
-                            busy = true
-                            note = SheetSync.linkSheet(ctx, null, slot, id).fold({ t -> "${p.kidLabel(slot)}: '$t' 시트를 연결했습니다" },
-                                { "시트를 열 수 없습니다: ${it.message}" })
-                            SheetSync.pull(ctx)
-                            busy = false; refresh++
-                        }
-                    },
-                    onRemove = { SheetSync.unlinkSheet(ctx, slot); note = "${p.kidLabel(slot)} 시트 연결을 지웠습니다"; refresh++ })
-                if (p.connected && role == Role.KID && p.sheetId.isNotEmpty()) {
-                    TextButton(onClick = { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(SheetSync.sheetUrl(p.sheetId)))) }) {
-                        Text("시트 열기")
-                    }
-                }
-                if (p.connected) TextButton(onClick = { p.disconnect(); changed() }) { Text("연동 해제") }
-            }
-            note?.let { Text(it, fontSize = 13.sp, color = MaterialTheme.colorScheme.primary) }
+                if (p.connected) TextButton(onClick = { p.disconnect(); changed() }) { Text("연동 해제 (역할 바꾸기)") }
+            } else Hint(if (locked) "다른 역할로 연동 중입니다." else "부모가 쓰는 폰이면 위 버튼을 누르세요.")
         }
 
-        // 2) 기록 시간
-        if (p.role != Role.PARENT) Section("기록 시간") {
-            TimeRow("시작 시간", remember(key) { p.startMin }) { p.startMin = it; changed() }
-            HorizontalDivider()
-            TimeRow("종료 시간", remember(key) { p.endMin }) { p.endMin = it; changed() }
-            val w = remember(key) { p.window }
-            Hint(when {
-                p.startMin < 0 || p.endMin < 0 -> "시작·종료 시간을 모두 정해야 기록을 시작합니다. 정하지 않으면 기록하지 않습니다."
-                w == null -> "시작과 종료 시간이 같습니다. 다르게 정해 주세요."
-                else -> "매일 ${TimeWindow.fmt(w.startMin)}~${TimeWindow.fmt(w.endMin)}에 5분마다 위치를 기록합니다."
-            })
-            if (p.startMin >= 0 || p.endMin >= 0) TextButton(onClick = { p.startMin = -1; p.endMin = -1; changed() }) {
-                Text("시간 지우기 (기록 안 함)")
-            }
-        }
-
-        // 3) 아이 폰 권한·배터리
-        if (p.role == Role.KID) Section("아이 폰 준비") {
-            val st = remember(key) {
-                listOf(Perms.location(ctx), Perms.background(ctx), Perms.notifications(ctx), Perms.batteryExempt(ctx), Perms.exactAlarm(ctx))
-            }
-            PermRow("위치 권한 (정확한 위치)", st[0]) {
-                locPerm.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
-            }
-            PermRow("위치 '항상 허용'", st[1], enabled = st[0]) { bgPerm.launch(Manifest.permission.ACCESS_BACKGROUND_LOCATION) }
-            if (Build.VERSION.SDK_INT >= 33) PermRow("알림 (기록 중 표시)", st[2]) { notiPerm.launch(Manifest.permission.POST_NOTIFICATIONS) }
-            PermRow("배터리 최적화 예외", st[3]) {
-                runCatching {
-                    ctx.startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:${ctx.packageName}")))
-                }
-            }
-            if (Build.VERSION.SDK_INT >= 31) PermRow("정확한 시작·종료 알람", st[4]) {
-                runCatching { ctx.startActivity(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, Uri.parse("package:${ctx.packageName}"))) }
-            }
-            HorizontalDivider()
-            Text("삼성 폰 추가 설정", fontWeight = FontWeight.Medium)
-            Hint("삼성 배터리 관리가 백그라운드 기록을 멈출 수 있습니다.\n" +
-                "1. 설정 > 애플리케이션 > 어디야 > 배터리 > '제한 없음'\n" +
-                "2. 설정 > 배터리 > 백그라운드 사용 한도 > '절전 예외 앱'에 어디야 추가\n" +
-                "3. 같은 화면에서 '사용하지 않는 앱을 절전 상태로 전환' 끄기")
-            OutlinedButton(onClick = {
-                ctx.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${ctx.packageName}")))
-            }) { Text("앱 정보 열기") }
-            HorizontalDivider()
-            Hint("기록 중에는 알림창에 '어디야: 위치 기록 중'이 항상 보입니다. 아이에게 기록한다는 것을 알려 주세요. " +
-                "위치는 이 폰과 아이 계정의 시트, 공유한 부모 계정에서만 볼 수 있습니다.")
-        }
+        note?.let { Text(it, fontSize = 13.sp, color = MaterialTheme.colorScheme.primary) }
 
         // 4) 맨 아래: 빌드 버전
         Spacer(Modifier.height(8.dp))
@@ -581,11 +602,74 @@ private fun SettingsScreen(tick: Int) {
     }
 }
 
+/** 아이 폰 권한·배터리 준비 */
+@Composable
+private fun KidPhonePrep(
+    key: Int,
+    locPerm: ManagedActivityResultLauncher<Array<String>, Map<String, Boolean>>,
+    bgPerm: ManagedActivityResultLauncher<String, Boolean>,
+    notiPerm: ManagedActivityResultLauncher<String, Boolean>,
+) {
+    val ctx = LocalContext.current
+    val st = remember(key) {
+        listOf(Perms.location(ctx), Perms.background(ctx), Perms.notifications(ctx), Perms.batteryExempt(ctx), Perms.exactAlarm(ctx))
+    }
+    Text("권한", fontWeight = FontWeight.Medium)
+    PermRow("위치 권한 (정확한 위치)", st[0]) {
+        locPerm.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
+    }
+    PermRow("위치 '항상 허용'", st[1], enabled = st[0]) { bgPerm.launch(Manifest.permission.ACCESS_BACKGROUND_LOCATION) }
+    if (Build.VERSION.SDK_INT >= 33) PermRow("알림 (기록 중 표시)", st[2]) { notiPerm.launch(Manifest.permission.POST_NOTIFICATIONS) }
+    PermRow("배터리 최적화 예외", st[3]) {
+        runCatching { ctx.startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:${ctx.packageName}"))) }
+    }
+    if (Build.VERSION.SDK_INT >= 31) PermRow("정확한 시작·종료 알람", st[4]) {
+        runCatching { ctx.startActivity(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, Uri.parse("package:${ctx.packageName}"))) }
+    }
+    Text("삼성 폰 추가 설정", fontWeight = FontWeight.Medium)
+    Hint("삼성 배터리 관리가 백그라운드 기록을 멈출 수 있습니다.\n" +
+        "1. 설정 > 애플리케이션 > 어디야 > 배터리 > '제한 없음'\n" +
+        "2. 설정 > 배터리 > 백그라운드 사용 한도 > '절전 예외 앱'에 어디야 추가\n" +
+        "3. 같은 화면에서 '사용하지 않는 앱을 절전 상태로 전환' 끄기")
+    OutlinedButton(onClick = {
+        ctx.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${ctx.packageName}")))
+    }) { Text("앱 정보 열기") }
+    Hint("기록 중에는 알림창에 '어디야: 위치 기록 중'이 항상 보입니다. 아이에게 기록한다는 것을 알려 주세요. " +
+        "위치는 이 폰과 아이 계정의 시트, 공유한 부모 계정에서만 볼 수 있습니다.")
+}
+
+/** 역할별 테두리 박스 */
+@Composable
+private fun RoleBox(color: Color, content: @Composable ColumnScope.() -> Unit) {
+    val shape = RoundedCornerShape(16.dp)
+    Column(
+        Modifier.fillMaxWidth().clip(shape).background(MaterialTheme.colorScheme.surface).border(1.5.dp, color, shape).padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+        content = content,
+    )
+}
+
+/** 접어 두기: 제목을 누르면 펼치고 접는다(처음엔 접힘) */
+@Composable
+private fun Fold(title: String, summary: String? = null, content: @Composable ColumnScope.() -> Unit) {
+    var open by rememberSaveable { mutableStateOf(false) }
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+        .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.05f))) {
+        Row(Modifier.fillMaxWidth().clickable { open = !open }.padding(horizontal = 12.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Text(title, Modifier.weight(1f), fontWeight = FontWeight.Medium, fontSize = 15.sp)
+            summary?.let { Text(it, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant); Spacer(Modifier.width(8.dp)) }
+            Text(if (open) "▾" else "▸", fontSize = 16.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        if (open) Column(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp), content = content)
+    }
+}
+
 @Composable
 private fun KidShare(p: Prefs, key: Int, busy: Boolean, onShare: (String) -> Unit) {
     var email by remember(key) { mutableStateOf(p.parentEmail) }
     val shared = remember(key) { p.sharedWith }
-    HorizontalDivider()
     Text("부모에게 시트 공유", fontWeight = FontWeight.Medium)
     OutlinedTextField(value = email, onValueChange = { email = it }, singleLine = true, label = { Text("부모 Google 이메일") },
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email), modifier = Modifier.fillMaxWidth())
@@ -602,10 +686,6 @@ private fun ParentLink(p: Prefs, slot: Int, key: Int, busy: Boolean, onLink: (St
     var name by remember(key) { mutableStateOf(p.kidNameOf(slot)) }
     val id = remember(key) { p.sheetIdOf(slot) }
     var text by remember(key) { mutableStateOf(id.takeIf { it.isNotEmpty() }?.let { SheetSync.sheetUrl(it) } ?: "") }
-    HorizontalDivider()
-    Text("아이 ${slot + 1}" + (p.kidNameOf(slot).takeIf { it.isNotBlank() }?.let { " · $it" } ?: ""),
-        fontWeight = FontWeight.Bold, color = KidPink)
-    if (id.isNotEmpty()) Hint("연결됨: ${p.sheetTitleOf(slot)}")
     OutlinedTextField(value = name, onValueChange = { name = it }, singleLine = true, label = { Text("아이 이름 (홈 버튼에 표시)") },
         modifier = Modifier.fillMaxWidth())
     OutlinedTextField(value = text, onValueChange = { text = it }, singleLine = true, label = { Text("공유받은 시트 링크") },
@@ -617,7 +697,7 @@ private fun ParentLink(p: Prefs, slot: Int, key: Int, busy: Boolean, onLink: (St
             TextButton(onClick = onRemove) { Text("연결 지우기") }
         }
     }
-    if (slot == 0) Hint("아이 폰에서 공유하면 Gmail로 '어디야 위치기록' 공유 메일이 옵니다. 메일의 시트를 열고 공유 > 링크 복사 후 여기에 붙여 넣으세요. 이름을 비워 두면 시트 제목의 이름을 씁니다.")
+    Hint("아이 폰에서 공유하면 Gmail로 '어디야 위치기록' 공유 메일이 옵니다. 메일의 시트를 열고 공유 > 링크 복사 후 여기에 붙여 넣으세요. 이름을 비워 두면 시트 제목의 이름을 씁니다.")
 }
 
 /** 아이 폰: 역할 버튼과 시트 제목에 쓸 아이 이름 */
